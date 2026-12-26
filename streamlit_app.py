@@ -57,16 +57,28 @@ LOGO_SVG = """
 """
 
 
-def get_config(key: str, default: str = "") -> str:
+def get_config_with_source(key: str, default: str = "") -> tuple[str, str]:
     """Read config from Streamlit Secrets first, then environment variables."""
+    def _clean(raw: str) -> str:
+        val = str(raw).strip().strip('"').strip("'").strip()
+        if key == "GEMINI_API_KEY" and val.startswith("GEMINI_API_KEY="):
+            val = val.split("=", 1)[1].strip().strip('"').strip("'").strip()
+        return val
+
     try:
         if key in st.secrets:
-            val = str(st.secrets[key]).strip()
+            val = _clean(st.secrets[key])
             if val:
-                return val
+                return val, "st.secrets"
     except Exception:
         pass
-    return os.getenv(key, default).strip()
+    env_val = _clean(os.getenv(key, default))
+    return env_val, "env" if os.getenv(key) is not None else "default"
+
+
+def get_config(key: str, default: str = "") -> str:
+    val, _ = get_config_with_source(key, default)
+    return val
 
 
 def format_model_label(model_id: str) -> str:
@@ -322,7 +334,10 @@ def build_message_history(session_id: str, conversations: list) -> list:
 
 
 def call_gemini(user_message: str, session_id: str, conversations: list) -> tuple[str, dict]:
-    if not GEMINI_API_KEY:
+    api_key, key_source = get_config_with_source("GEMINI_API_KEY", "")
+    model = get_config("GEMINI_MODEL", "gemini-3.1-flash-lite")
+
+    if not api_key:
         raise RuntimeError(
             "Gemini API key is not configured. Add GEMINI_API_KEY in Streamlit Secrets "
             "(Settings → Secrets) or in backend/.env for local runs."
@@ -354,9 +369,12 @@ def call_gemini(user_message: str, session_id: str, conversations: list) -> tupl
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+        f"{model}:generateContent"
     )
     body = json.dumps(payload).encode("utf-8")
+
+    prefix_kind = "AQ." if api_key.startswith("AQ.") else ("AIza" if api_key.startswith("AIza") else "other")
+    diag = f"HTTP {{code}} | source={key_source} | len={len(api_key)} | prefix={prefix_kind} | model={model}"
 
     last_exc = None
     for attempt in range(2):
@@ -364,7 +382,10 @@ def call_gemini(user_message: str, session_id: str, conversations: list) -> tupl
             req = urllib.request.Request(
                 url,
                 data=body,
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": api_key,
+                },
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=60) as res:
@@ -376,11 +397,21 @@ def call_gemini(user_message: str, session_id: str, conversations: list) -> tupl
                 raise RuntimeError("Connection to Gemini API closed unexpectedly. Please retry.") from exc
         except urllib.error.HTTPError as exc:
             error_body = exc.read().decode("utf-8", errors="replace")
+            reason = ""
             try:
-                error_msg = json.loads(error_body).get("error", {}).get("message", error_body)
+                err_obj = json.loads(error_body).get("error", {})
+                error_msg = err_obj.get("message", error_body)
+                details = err_obj.get("details") or []
+                for d in details:
+                    if isinstance(d, dict) and d.get("reason"):
+                        reason = d["reason"]
+                        break
             except json.JSONDecodeError:
                 error_msg = error_body or str(exc)
-            raise RuntimeError(f"Gemini API error: {error_msg}") from exc
+            reason_part = f" | reason={reason}" if reason else ""
+            raise RuntimeError(
+                f"Gemini API error: {error_msg} ({diag.format(code=exc.code)}{reason_part})"
+            ) from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"Unable to connect to Gemini API: {exc.reason}") from exc
     else:
