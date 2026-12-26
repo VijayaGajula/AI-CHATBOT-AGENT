@@ -28,6 +28,7 @@ Thumbs.db
 # Environment variable files (never commit real keys)
 .env
 backend/.env
+.streamlit/secrets.toml
 
 # Conversation data & uploads (generated at runtime)
 data/

@@ -4,9 +4,7 @@
    ───────────────────────────────────────────────────────────────────────────── */
 
 // --- API Configuration ---
-const API_BASE = window.location.origin.includes('localhost:5000') 
-  ? '/api' 
-  : 'http://localhost:5000/api';
+const API_BASE = '/api';
 
 // --- State Store ---
 const state = {
